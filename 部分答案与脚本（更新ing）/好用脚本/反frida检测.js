@@ -1,3 +1,4 @@
+//权限不够的，要预先在tmp目录下创建对应文件clean_maps.txt
 function bypassAll(verbose) {
     // 默认不打印
     if (verbose === undefined) verbose = false;

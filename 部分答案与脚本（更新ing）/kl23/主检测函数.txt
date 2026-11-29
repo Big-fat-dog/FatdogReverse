@@ -1,0 +1,81 @@
+ARM汇编过了一遍，尝试一下不再全程当F5战神了！（菜鸡如是说）
+
+直接来看检测函数
+.text:0000000000000E28 Java_com_fatdog_reverse_Ok_nativeFridaDetect
+.text:0000000000000E28                                         ; DATA XREF: LOAD:00000000000003E8↑o
+.text:0000000000000E28
+.text:0000000000000E28 data            = -0x38
+.text:0000000000000E28 var_30          = -0x30
+.text:0000000000000E28 var_28          = -0x28
+.text:0000000000000E28 var_20          = -0x20
+.text:0000000000000E28 var_10          = -0x10
+.text:0000000000000E28
+.text:0000000000000E28 ; __unwind {
+.text:0000000000000E28                 SUB             SP, SP, #0x40
+.text:0000000000000E2C                 STP             X29, X30, [SP,#0x40+var_20]
+.text:0000000000000E30                 STR             X19, [SP,#0x40+var_10]
+.text:0000000000000E34                 ADD             X29, SP, #0x20
+.text:0000000000000E38                 MRS             X19, TPIDR_EL0  ；MRS 全称 Move from System register 作用是把系统寄存器的值读到通用寄存器里。这里是把当前线程的 TLS 基址（用户态线程指针寄存器）读入 X19
+.text:0000000000000E3C                 LDR             X8, [X19,#0x28]
+.text:0000000000000E40                 STUR            X8, [X29,#0x20+var_28]  ；把刚刚读到的东西存到了栈上，位于x29-0x08。
+.text:0000000000000E44                 BL              sub_EF8   ；进入第一个函数，也就是maps的检测。
+.text:0000000000000E48                 ADRP            X8, #dword_9A68@PAGE
+.text:0000000000000E4C                 STR             W0, [X8,#dword_9A68@PAGEOFF] ；把上面拿到的结果存了一下
+.text:0000000000000E50                 MOV             W0, #3  ; type
+.text:0000000000000E54                 BL              .getauxval  ；相当于getauxval(AT_PHDR)，动态获取程序头表的地址。
+.text:0000000000000E58                 CBZ             X0, loc_E7C
+.text:0000000000000E5C                 STR             X0, [SP,#0x40+data]  ; 把 AT_PHDR 存到栈上sp+0x02位置的 data 变量（ida自己取得名字）
+.text:0000000000000E60                 NOP
+.text:0000000000000E64                 ADR             X0, sub_16DC ; callback  x0获取sub_16DC函数地址，也就是做回调函数。
+.text:0000000000000E68                 ADD             X1, SP, #0x40+data ; data
+.text:0000000000000E6C                 STR             WZR, [SP,#0x40+var_30]  ; SP-0x10 = 0（命中标志，初始化为"未找到"）
+.text:0000000000000E70                 BL              .dl_iterate_phdr   ;  dl_iterate_phdr(callback, data) 是 glibc 提供的接口，会依次对当前进程加载的每一个 ELF 模块（主可执行文件、每个 .so、vDSO 等）调用一次 callback。
+.text:0000000000000E74                 LDR             W8, [SP,#0x40+var_30]  ；保存上个检测的结果
+.text:0000000000000E78                 B               loc_E80
+.text:0000000000000E7C ; ---------------------------------------------------------------------------
+.text:0000000000000E7C
+.text:0000000000000E7C loc_E7C                                 ; CODE XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+30↑j
+.text:0000000000000E7C                 MOV             W8, WZR
+.text:0000000000000E80
+.text:0000000000000E80 loc_E80                                 ; CODE XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+50↑j
+.text:0000000000000E80                 ADRP            X9, #dword_9A6C@PAGE
+.text:0000000000000E84                 STR             W8, [X9,#dword_9A6C@PAGEOFF]
+.text:0000000000000E88                 BL              sub_11A4  ；ELF 程序头表的完整性/一致性自校验，这个就不贴出来了，然后后门几乎一样的检测。
+.text:0000000000000E8C                 ADRP            X8, #dword_9A70@PAGE
+.text:0000000000000E90                 STR             W0, [X8,#dword_9A70@PAGEOFF]
+.text:0000000000000E94                 BL              sub_EF8
+.text:0000000000000E98                 CBZ             W0, loc_ED4
+.text:0000000000000E9C                 MOV             W0, #3  ; type
+.text:0000000000000EA0                 BL              .getauxval
+.text:0000000000000EA4                 CBZ             X0, loc_ED4
+.text:0000000000000EA8                 STR             X0, [SP,#0x40+data]
+.text:0000000000000EAC                 NOP
+.text:0000000000000EB0                 ADR             X0, sub_16DC ; callback
+.text:0000000000000EB4                 ADD             X1, SP, #0x40+data ; data
+.text:0000000000000EB8                 STR             WZR, [SP,#0x40+var_30]
+.text:0000000000000EBC                 BL              .dl_iterate_phdr
+.text:0000000000000EC0                 LDR             W8, [SP,#0x40+var_30]
+.text:0000000000000EC4                 CBZ             W8, loc_ED0
+.text:0000000000000EC8                 BL              sub_11A4
+.text:0000000000000ECC                 B               loc_ED4
+.text:0000000000000ED0 ; ---------------------------------------------------------------------------
+.text:0000000000000ED0
+.text:0000000000000ED0 loc_ED0                                 ; CODE XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+9C↑j
+.text:0000000000000ED0                 MOV             W0, WZR
+.text:0000000000000ED4
+.text:0000000000000ED4 loc_ED4                                 ; CODE XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+70↑j
+.text:0000000000000ED4                                         ; Java_com_fatdog_reverse_Ok_nativeFridaDetect+7C↑j ...
+.text:0000000000000ED4                 LDR             X8, [X19,#0x28]
+.text:0000000000000ED8                 LDUR            X9, [X29,#0x20+var_28]
+.text:0000000000000EDC                 CMP             X8, X9
+.text:0000000000000EE0                 B.NE            loc_EF4
+.text:0000000000000EE4                 LDP             X29, X30, [SP,#0x40+var_20]
+.text:0000000000000EE8                 LDR             X19, [SP,#0x40+var_10]
+.text:0000000000000EEC                 ADD             SP, SP, #0x40 ; '@'
+.text:0000000000000EF0                 RET
+.text:0000000000000EF4 ; ---------------------------------------------------------------------------
+.text:0000000000000EF4
+.text:0000000000000EF4 loc_EF4                                 ; CODE XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+B8↑j
+.text:0000000000000EF4                 BL              .__stack_chk_fail
+.text:0000000000000EF4 ; } // starts at E28
+.text:0000000000000EF4 ; End of function Java_com_fatdog_reverse_Ok_nativeFridaDetect

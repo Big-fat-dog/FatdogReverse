@@ -1,0 +1,137 @@
+dl_iterate_phdr(callback, data) 是 glibc 提供的接口，会依次对当前进程加载的每一个 ELF 模块（主可执行文件、每个 .so、vDSO 等）调用一次 callback。
+callback就是sub_16DC函数。另外回调函数的签名要求是int callback(struct dl_phdr_info *info, size_t size, void *data);
+其中
+{
+	info 包含该模块的基址 dlpi_addr、程序头数组指针 dlpi_phdr、程序头数量 dlpi_phnum、模块名 dlpi_name 等。
+	data 就是这里传入的 &data，用来在回调与主函数之间传递上下文和回传结果，这个可以自定义。
+	回调返回非 0 会让 dl_iterate_phdr 提前停止遍历。
+}
+
+其中info结构体如下
+struct dl_phdr_info {
+    ElfW(Addr)        dlpi_addr;   // 模块的基地址 (加载偏移)  // offset 0x00, 8 字节
+    const char       *dlpi_name;   // 模块的路径名 (可能为空)  // offset 0x08, 8 字节
+    const ElfW(Phdr) *dlpi_phdr;   // 指向程序头表 (Program Header) 的指针  // offset 0x10, 8 字节
+    ElfW(Half)        dlpi_phnum;  // 程序头表中的条目数量  // offset 0x18, 2 字节
+};
+其中ElfW宏根据不同的硬件架构定义合适的elf数据类型,如 32位 平台就是Elf32_Addr如下.
+typedef struct {
+Elf32_Word p_type;
+Elf32_Off p_offset; /* 段文件偏移 */
+Elf32_Addr p_vaddr;
+Elf32_Addr p_paddr;
+Elf32_Word p_filesz; /* segment size in file*/
+Elf32_Word p_memsz; /* 段在内存大小 */
+Elf32_Word p_flags; /* 段标志 */
+Elf32_Word p_align; /* 段对齐值*/
+} Elf32_Phdr;
+
+typedef struct {
+    Elf64_Word  p_type;    // 段类型（4 字节）
+    Elf64_Word  p_flags;   // 段权限标志（4 字节）
+    Elf64_Off   p_offset;  // 段在文件中的偏移（8 字节）
+    Elf64_Addr  p_vaddr;   // 段的虚拟地址（8 字节）
+    Elf64_Addr  p_paddr;   // 段的物理地址（通常忽略）
+    Elf64_Xword p_filesz;  // 段在文件中的大小
+    Elf64_Xword p_memsz;   // 段在内存中的大小
+    Elf64_Xword p_align;   // 对齐要求
+} Elf64_Phdr;
+
+这些关于ELF的信息是内核态留给用户态的后门，即通过auxv传给了用户。
+AT_PHDR 是 Linux/Android 在进程启动时，内核通过 auxiliary vector（辅助向量，简称 auxv） 传给用户态的一个键值对里的键。它的值是主可执行文件的程序头表（Program Header Table）在内存中的运行时地址。
+里面包含的常见内容如下：
+宏				值	含义
+AT_PHDR			3	程序头表在内存中的地址
+AT_PHENT		4	每个程序头表项的大小（64 位下是 56）
+AT_PHNUM		5	程序头表项的数量
+AT_BASE			7	动态链接器（ld.so）的基址
+AT_ENTRY		9	主可执行文件的入口点地址
+AT_SYSINFO_EHDR	33	vDSO 的 ELF 头地址
+
+
+typedef struct {
+    Elf64_Sxword d_tag;   // offset 0x00, 8 字节，条目类型
+    union {
+        Elf64_Xword d_val; // offset 0x08, 8 字节
+        Elf64_Addr  d_ptr; // 也是 8 字节
+    } d_un;
+} Elf64_Dyn;              // 总共 16 字节
+
+
+.text:00000000000016DC ; __int64 __fastcall sub_16DC(__int64, __int64, __int64)
+.text:00000000000016DC sub_16DC                                ; DATA XREF: Java_com_fatdog_reverse_Ok_nativeFridaDetect+3C↑o
+.text:00000000000016DC                                         ; Java_com_fatdog_reverse_Ok_nativeFridaDetect+88↑o ...
+.text:00000000000016DC ; __unwind {
+.text:00000000000016DC                 CBZ             X0, loc_16FC
+.text:00000000000016E0                 LDR             W8, [X2,#8]  ；加载data偏移8字节。
+.text:00000000000016E4                 CBNZ            W8, loc_16FC
+.text:00000000000016E8                 LDR             X8, [X0,#0x10] ；info偏移10字节，拿到dlpi_phdr地址读了4字节，拿到p_type。
+.text:00000000000016EC                 CBZ             X8, loc_16FC
+.text:00000000000016F0                 LDR             X10, [X2]
+.text:00000000000016F4                 CMP             X10, X8 
+.text:00000000000016F8                 B.CS            loc_1704  ；CS相当于无符号大于等于 HS
+.text:00000000000016FC
+.text:00000000000016FC loc_16FC                                ; CODE XREF: sub_16DC↑j
+.text:00000000000016FC                                         ; sub_16DC+8↑j ...
+.text:00000000000016FC                 MOV             W0, WZR
+.text:0000000000001700                 RET
+.text:0000000000001704 ; ---------------------------------------------------------------------------
+.text:0000000000001704
+.text:0000000000001704 loc_1704                                ; CODE XREF: sub_16DC+1C↑j
+.text:0000000000001704                 LDRH            W9, [X0,#0x18]  ；w9是dlpi_phnum，程序头表里的数量
+.text:0000000000001708                 MOV             W11, #0x38 ; 即每个 Elf64_Phdr 的大小；  
+.text:000000000000170C                 UMADDL          X11, W9, W11, X8  ；  UMADDL Xd, Wn, Wm, Xa    Xd = Xa + (无符号扩展(Wn) × 无符号扩展(Wm))
+.text:0000000000001710                 CMP             X10, X11   ；X11 = 程序头表数组的结束地址
+.text:0000000000001714                 B.CS            loc_16FC		; 若 AT_PHDR >= 结束地址 → 不在范围内，返回 0
+.text:0000000000001718                 CBZ             W9, loc_16FC
+.text:000000000000171C
+.text:000000000000171C loc_171C                                ; CODE XREF: sub_16DC+54↓j
+.text:000000000000171C                 LDR             W10, [X8]  ；ptype。
+.text:0000000000001720                 CMP             W10, #2  ；这里循环拿它和2比较，每次+56字节，也就是Phdr的大小。p_type == 2 对应 PT_DYNAMIC，即动态链接信息段。
+.text:0000000000001724                 B.EQ            loc_1738  ；找到动态段就跳。
+.text:0000000000001728                 SUBS            X9, X9, #1
+.text:000000000000172C                 ADD             X8, X8, #0x38 ; '8'
+.text:0000000000001730                 B.NE            loc_171C
+.text:0000000000001734                 B               loc_16FC
+.text:0000000000001738 ; ---------------------------------------------------------------------------
+.text:0000000000001738
+.text:0000000000001738 loc_1738                                ; CODE XREF: sub_16DC+48↑j
+.text:0000000000001738                 LDR             X9, [X8,#0x28]  x8是当前 PT_DYNAMIC 段的 Elf64_Phdr 地址
+.text:000000000000173C                 CMP             X9, #0x10 ；x9是PT_DYNAMIC 段的内存大小（p_memsz）
+.text:0000000000001740                 B.CC            loc_16FC
+.text:0000000000001744                 LDR             X10, [X0] ; X10 = info->dlpi_addr（模块基址）
+.text:0000000000001748                 LDR             X8, [X8,#0x10]  ; X8 = Phdr->p_vaddr（段的虚拟地址）
+.text:000000000000174C                 ADD             X10, X8, X10   ；算出段实际内存地址。 所以 X10 现在指向 .dynamic 段的起始地址，即 Elf64_Dyn 数组的首元素。
+.text:0000000000001750                 LSR             X8, X9, #4   ；除以4，算出动态段包含的条目数
+.text:0000000000001754                 ADD             X9, X10, #8  ；X9 指向第一个条目的 d_un 字段
+.text:0000000000001758                 B               loc_1770
+.text:000000000000175C ; ---------------------------------------------------------------------------
+.text:000000000000175C
+.text:000000000000175C loc_175C                                ; CODE XREF: sub_16DC+9C↓j
+.text:000000000000175C                 LDR             X10, [X9]  ；d_un
+.text:0000000000001760                 CBNZ            X10, loc_1784
+.text:0000000000001764
+.text:0000000000001764 loc_1764                                ; CODE XREF: sub_16DC+A0↓j
+.text:0000000000001764                 SUBS            X8, X8, #1
+.text:0000000000001768                 ADD             X9, X9, #0x10  ；这里其实也在做一个循环，遍历了Elf64_Dyn看有没有DEBUG的信息。
+.text:000000000000176C                 B.EQ            loc_16FC
+.text:0000000000001770
+.text:0000000000001770 loc_1770                                ; CODE XREF: sub_16DC+7C↑j
+.text:0000000000001770                 LDUR            X10, [X9,#-8]  ；无符号拿到d_tag，又给它减回去了卧槽。
+.text:0000000000001774                 CMP             X10, #0x15
+.text:0000000000001778                 B.EQ            loc_175C   ；0x15 = 21 = DT_DEBUG，如果是就跳过去。
+.text:000000000000177C                 CBNZ            X10, loc_1764
+.text:0000000000001780                 B               loc_16FC
+.text:0000000000001784 ; ---------------------------------------------------------------------------
+.text:0000000000001784
+.text:0000000000001784 loc_1784                                ; CODE XREF: sub_16DC+84↑j
+.text:0000000000001784                 MOV             W8, #1
+.text:0000000000001788                 MOV             W0, WZR
+.text:000000000000178C                 STR             W8, [X2,#8]
+.text:0000000000001790                 RET
+.text:0000000000001790 ; } // starts at 16DC
+.text:0000000000001790 ; End of function sub_16DC
+
+
+DT_DEBUG 在动态段里比较特殊：在可执行文件的 .dynamic 中，它的 d_un.d_ptr 初始为 0；动态链接器加载时会把 r_debug 结构体的地址写进去（用于调试器附加）。
+所以找到它往往意味着在定位 r_debug，或者用它作为"动态段有效"的标记。

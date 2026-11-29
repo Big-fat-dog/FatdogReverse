@@ -166,6 +166,7 @@ Java.perform(function () {
             console.log("\n[MessageDigest.update] algo=" + this.getAlgorithm() +
                         " offset=" + offset + " len=" + len +
                         " input_hex=" + bytesToHex(input));
+            console.log("[MessageDigest Stack]\n" + stackTrace());
             return this.update(input, offset, len);
         };
 
@@ -206,6 +207,8 @@ Java.perform(function () {
             console.log("[Mac.update] algo=" + this.getAlgorithm() +
                         " input_hex=" + bytesToHex(input) +
                         " input_str=" + bytesToStr(input));
+            console.log("[MessageDigest Stack]\n" + stackTrace());
+
             return this.update(input);
         };
 

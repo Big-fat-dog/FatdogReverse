@@ -1,3 +1,6 @@
 第34关：貌似frida二次注入也就是手动执行hook_sha256又会留下残留的检测点，所以放在dlopen里比较好。其实就是fridahook会在.text留脏东西，然后就会被CRC搞了
 第37b关：如何找到digestCore的真实地址，他是个跳转桩，真实地址在2FE4
 在jadx里，defpackge就是没有包名的意思
+ida里一个函数如果没有传参，并且他需要参数，那他大概率是寄存器传参。
+okhttp3的四点几版本要hook证书验证不再是简单的okhttp3.CertificatePinner.check而是okhttp3.CertificatePinner.check$okhttp
+kl23的open因为开了 fortify 导致编译器优化了open的符号，最后变成__open_2，这个可以去ida里看一下哈！
