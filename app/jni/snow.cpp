@@ -48,6 +48,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <signal.h>
+#include <pthread.h>
 #include <time.h>
 #include <sys/types.h>
 
@@ -111,17 +112,47 @@ public:
         return sigaction(SIGUSR1, &sa, NULL) == 0;
     }
 
-    /* 自触发并轮询等待 handler 执行；返回 true = 信号链路通 */
+    /* 自触发并轮询等待 handler 执行；返回 true = 信号链路通
+     *
+     * ★ 2026-11-30 修（冷启动误报）：
+     *   旧实现是「50 × 0.2ms 计数循环」，两处都不稳：
+     *     · 窗口只有 10ms；
+     *     · 用循环次数当时间 —— ART 里信号活动频繁，nanosleep 被 EINTR
+     *       提前打断时 50 次可能 1ms 就跑完，等于没有等待。
+     *   真机实测同一进程连续调 nativeSignal() 得到 1,0,0,0,0 —— 只有
+     *   【第一次】（即 .init_array 加载期那一次）失败。后果是加载期白记
+     *   1 分：阈值 2 被架空成「再来任意一路就判检出」，正常玩家凭空多一分。
+     *
+     *   现改为两轮 + 真实时间预算：
+     *     ① kill(getpid()) —— 保留进程级投递（可被 hook kill 观测）
+     *     ② 仍失败则 pthread_kill 定向投递当前线程 —— 该线程在 arm() 里已
+     *        sigprocmask 解屏蔽，不会被内核排到「屏蔽了 SIGUSR1」的线程上
+     *   两轮都失败才判「信号链路被拦截」（真异常）。
+     */
     bool fire() const {
-        g_usr1_hits = 0;
-        if (kill(getpid(), SIGUSR1) != 0) return false;
-        struct timespec ts;
-        ts.tv_sec = 0;
-        ts.tv_nsec = 200000L;              /* 0.2ms */
-        for (int i = 0; i < 50 && g_usr1_hits == 0; i++) {
-            nanosleep(&ts, NULL);
+        for (int mode = 0; mode < 2; mode++) {
+            g_usr1_hits = 0;
+            int rc = (mode == 0) ? kill(getpid(), SIGUSR1)
+                                 : pthread_kill(pthread_self(), SIGUSR1);
+            if (rc != 0) continue;
+
+            /* 用真实时间做预算：ART 进程里信号活动频繁，nanosleep 常被
+               EINTR 提前打断，按「循环次数」计时会瞬间跑完、等于没等。 */
+            struct timespec t0, now;
+            clock_gettime(CLOCK_MONOTONIC, &t0);
+            for (int guard = 0; g_usr1_hits == 0 && guard < 1000; guard++) {
+                struct timespec ts;
+                ts.tv_sec = 0;
+                ts.tv_nsec = 1000000L;         /* 1ms */
+                nanosleep(&ts, NULL);
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                long ms = (now.tv_sec - t0.tv_sec) * 1000L +
+                          (now.tv_nsec - t0.tv_nsec) / 1000000L;
+                if (ms >= 100) break;           /* 真实时间预算 100ms */
+            }
+            if (g_usr1_hits != 0) return true;
         }
-        return g_usr1_hits != 0;
+        return false;
     }
 
 private:

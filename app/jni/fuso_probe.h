@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dlfcn.h>
+#include <sys/mman.h>
 
 /* ------------------------------------------------------------------
  * 可调阈值（各关可在 include 之前 #define 覆盖）
@@ -113,11 +114,19 @@ static inline uint64_t fuso_rd64(const unsigned char *p) {
  * （2026-10-04 KL26/KL27 首次真机开箱即闪退，根因就是 fuso_libc_prologue()
  *   对 libc 代码段做 memcmp(sym, disk, 16)，命中 PC 处指令为 `ldp x9,x10,[x21]`。）
  *
- * 正解：改走 /proc/self/mem + pread64 —— 内核态拷贝，绕过用户态读权限。
- *   真机实测（小米8 / Android 10 / libc 代码段 --xp）：
- *     直接指针读   → SIGSEGV
- *     /proc/self/mem → n=16, ff 03 04 d1 f3 73 00 f9 ...  ✅
- *   mprotect 补 PROT_READ 行不通：--xp 映射的 VM_MAYREAD 未置位，内核会拒绝。
+ * 正解：三级读取通道（按可用性依次尝试，实现见 fuso_read_code）：
+ *   ① /proc/self/mem + pread64 —— 内核态拷贝（部分设备/上下文可用）
+ *   ② 可读 VMA 直拷
+ *   ③ mprotect 临时加 PROT_READ → memcpy → 立即还原（--xp 段的最后手段）
+ *
+ *   2026-11-30 真机（小米8 / Android 10 / untrusted_app）实测：
+ *     直接指针读                 → SIGSEGV / BLOCKED
+ *     open("/proc/self/mem")     → -1, errno=13 (EACCES)
+ *     process_vm_readv(getpid()) → -1, errno=14 (EFAULT)
+ *     mprotect(--xp → r-x) 后读  → ret=0，16 字节与磁盘差异 0  ✅
+ *   旧注释称「mprotect 补 PROT_READ 会被内核拒绝」在本机不成立；
+ *   由于 ① 在 app 上下文常被 SELinux 拒，③ 实际成了主通道，
+ *   否则 ⑥⑦ 两路会因「读不到 → checked==0 → return 0」恒不记分。
  *
  * 守卫语义：读不到就返回 0（不记分、不判检出），绝不冒险解引用。
  * ================================================================== */
@@ -144,7 +153,99 @@ static inline int fuso_is_readable(uintptr_t addr, size_t n) {
     return ok;
 }
 
-/* 安全读：先 /proc/self/mem（可读 --xp 代码段），失败再退回「可读 VMA 直拷」 */
+/* 取 addr..addr+n 所在的 VMA（要求整段落在同一映射内），同时吐出权限串 */
+static inline int fuso_vma_of(uintptr_t addr, size_t n, uintptr_t *start,
+                              uintptr_t *end, char *perms, size_t cap) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+
+    char line[512];
+    uintptr_t want_end = addr + n;
+    int ok = 0;
+
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long s = 0, e = 0;
+        char pm[8] = {0};
+        if (sscanf(line, "%lx-%lx %7s", &s, &e, pm) < 3) continue;
+        if (addr >= (uintptr_t)s && want_end <= (uintptr_t)e) {
+            if (start) *start = (uintptr_t)s;
+            if (end)   *end   = (uintptr_t)e;
+            if (perms && cap) snprintf(perms, cap, "%s", pm);
+            ok = 1;
+            break;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+/* maps 权限串 → PROT_* 位（PROT_READ=1 / PROT_WRITE=2 / PROT_EXEC=4） */
+static inline int fuso_prot_from_perms(const char *perms) {
+    int p = 0;
+    if (strchr(perms, 'r')) p |= PROT_READ;
+    if (strchr(perms, 'w')) p |= PROT_WRITE;
+    if (strchr(perms, 'x')) p |= PROT_EXEC;
+    return p;
+}
+
+/* ==================================================================
+ * 读「只执行(no-read)」代码段 —— ★ 2026-11-30 真机补的第三条通道 ★
+ *
+ * 背景（KL26/27/28 的 ⑥⑦ 曾长期形同虚设）：
+ *   Android 10+ 的 libc .text 映射是 --xp，用户态直接读必 SIGSEGV。
+ *   原先只备了两条通道：
+ *     ① /proc/self/mem + pread64 —— 内核态拷贝
+ *     ② 可读 VMA 直拷贝
+ *   真机（小米8 / Android 10 / untrusted_app）实测：
+ *     open("/proc/self/mem", O_RDONLY)  → -1, errno=13 (EACCES)
+ *     process_vm_readv(getpid(), ...)   → -1, errno=14 (EFAULT)
+ *     直拷 --xp 段                       → SIGSEGV / BLOCKED
+ *   也就是说在 app 上下文里两条通道全废 —— ⑥ 的 5 个函数只有恰好落在
+ *   可读段的那一个能比对，⑦ 的 8 个采样窗口几乎全读不到，ok==0 直接
+ *   return 0，两路都退化成恒 0、永不记分。
+ *
+ * 第三条通道（实测可用）：
+ *   mprotect(page, len, PROT_READ|原始可执行位) → memcpy → mprotect 还原。
+ *   真机实测：
+ *     mprotect(--xp -> r-x)  → ret=0 成功
+ *     读取 16 字节            → 与磁盘 libc.so 差异 0
+ *     mprotect(还原 -> --xp)  → ret=0，之后再读又 BLOCKED
+ *   注意：注释旧说法「--xp 的 VM_MAYREAD 未置位，mprotect 会被拒」在
+ *   本机不成立，实测可以放开；但为稳妥仍把它排在最后一条通道，
+ *   且只对「可执行」段启用，绝不去动数据段的权限。
+ *
+ * 安全约束：
+ *   · 只接受 perms 含 'x' 的段；不含 'x' 直接返回失败，不改权限。
+ *   · 区间按页对齐扩到 [page_start, page_end)，读完立即恢复原权限。
+ *   · 同进程其他线程在这一瞬间只会多出「可读」权限，不会产生写窗口。
+ * ================================================================== */
+static inline int fuso_read_exec_only(const void *addr, void *out, size_t n) {
+    uintptr_t a = (uintptr_t)addr;
+    uintptr_t s = 0, e = 0;
+    char perms[8] = {0};
+
+    if (!fuso_vma_of(a, n, &s, &e, perms, sizeof(perms))) return 0;
+    if (!strchr(perms, 'x')) return 0;          /* 只处理可执行段 */
+
+    if (strchr(perms, 'r')) {                   /* 本来就可读：直接拷 */
+        memcpy(out, addr, n);
+        return 1;
+    }
+
+    int orig = fuso_prot_from_perms(perms);
+    if (!(orig & PROT_EXEC)) return 0;
+
+    uintptr_t ps = a & ~(uintptr_t)0xFFF;
+    uintptr_t pe = (a + n + 0xFFF) & ~(uintptr_t)0xFFF;
+    if (pe <= ps) return 0;
+
+    if (mprotect((void *)ps, (size_t)(pe - ps), orig | PROT_READ) != 0) return 0;
+    memcpy(out, addr, n);
+    mprotect((void *)ps, (size_t)(pe - ps), orig);   /* 立即还原，不留副作用 */
+    return 1;
+}
+
+/* 安全读：/proc/self/mem → 可读 VMA 直拷 → mprotect 临时放开只执行段 */
 static inline int fuso_read_code(const void *addr, void *out, size_t n) {
     if (!addr || !out || n == 0) return 0;
 
@@ -160,11 +261,7 @@ static inline int fuso_read_code(const void *addr, void *out, size_t n) {
         if (got == (ssize_t)n) return 1;
     }
 
-    if (fuso_is_readable((uintptr_t)addr, n)) {
-        memcpy(out, addr, n);
-        return 1;
-    }
-    return 0;
+    return fuso_read_exec_only(addr, out, n);
 }
 
 /* ------------------------------------------------------------------
@@ -448,8 +545,16 @@ static inline int fuso_libc_text(int fd, const unsigned char *eh, int is64,
  *   inline hook 会替换函数入口头几字节 → 磁盘/内存不一致。
  * ================================================================== */
 static inline int fuso_libc_prologue(void) {
+    /* ★ 2026-11-30 补 __open_2 / __openat_2：
+     *   本项目 so 全部由 NDK r21+ 编译，默认 -D_FORTIFY_SOURCE=2，
+     *   open()/openat() 在 <fcntl.h> 里被换成 __open_2() / __openat_2()
+     *   （KL23 排查时 readelf -r 已确认：libsun.so 的重定位表里根本没有
+     *   open，只有 __open_2）。原来的列表只比 open/openat，玩家若只 hook
+     *   __open_2（正如真实题解脚本那样），这一路永远看不到差异。
+     *   补进来属于「让已有检测覆盖实际符号」，不是新增检测维度。 */
     static const char *FUNCS[] = {
-        "open", "openat", "read", "connect", "clock_gettime", NULL
+        "open", "openat", "read", "connect", "clock_gettime",
+        "__open_2", "__openat_2", NULL
     };
 
     int fd = -1, bad = 0, checked = 0;

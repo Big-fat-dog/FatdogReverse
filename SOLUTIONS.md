@@ -6045,7 +6045,7 @@ print("sum =", total, "submit =", hashlib.md5(str(total).encode()).hexdigest())
 > 1. **判定逻辑**是训练场——OR / AND / **评分阈值制** 的绕过策略不同：OR 全绕、AND 破一路即可、**评分阈值制要「把得分压到阈值以下」**（KL21/22 是 OR，KL23 是 AND，**KL24 起改为多路评分制**——KL24 4 路**加权**（ptrace 直证/调试器父进程各 2 分，State/status 完整性各 1 分，阈值 2）；KL25 5 路 / KL26 6 路 / KL27 7 路 / KL28 8 路为**等权命中数 ≥2**，防单点误杀）。
 > 2. **检测时机**逐关递进——**KL21-23 = 进关点「运行检测」按钮时才跑**（冒烟式）；**KL24 起 = so 加载瞬间 `.init_array` 先跑并缓存结果**，`nativeAnswer()` 读缓存，事后 hook 运行期检测无效（详见 KL24/KL25 小节）。**KL26/27 已在此之上叠加「注入痕迹」检测**——脏页 / 匿名代码岛 / ARM64 跳板 / libc 磁盘对内存完整性，专治"洗掉特征串 + hook libc"（见各关小节）；**KL28 已再加第 8 路「libc 符号解析完整性」**（抓换库 / LD_PRELOAD / GOT 重定向），并以 **C++ OOP** 重构（`Probe` 抽象基类 + 8 真身派生类虚派发 + RAII 管信号检查）。
 > 3. **答案算法**：KL21-23 是 `SHA-256(seed 的 4 字节大端)`，KL24-28 是 LCG 伪随机 hex。下面表格里的答案是**未检出时的真值**；下表只是结论，静态复刻见下方脚本。
-> 4. **工程坑（KL26/27 首日翻车）**：Android 10+ 把系统库 `.text` 映射为 **`--xp`（只执行不可读）**，所以「内存 vs 磁盘代码比对」这类检测**不能直接解引用代码地址**（会 `SIGSEGV/SEGV_ACCERR`，`System.loadLibrary` 即闪退）。必须走 `/proc/self/mem` + `pread64`（见 `app/jni/fuso_probe.h` 的 `fuso_read_code()`）。另：**宿主自测测不到此坑**（Windows 无 `/proc`，那几路天然返回 0），涉及读外部代码的改动**必须真机验证**（`python tools/verify_fuso_device.py`）。
+> 4. **工程坑（KL26/27 首日翻车）**：Android 10+ 把系统库 `.text` 映射为 **`--xp`（只执行不可读）**，所以「内存 vs 磁盘代码比对」这类检测**不能直接解引用代码地址**（会 `SIGSEGV/SEGV_ACCERR`，`System.loadLibrary` 即闪退）。读取必须走 `fuso_read_code()`（三级通道，见 `app/jni/fuso_probe.h`）。**★ 2026-11-30 追加真机结论**：`/proc/self/mem` 在 `untrusted_app` 域被 SELinux 拒（`errno=13 EACCES`），`process_vm_readv(getpid())` 返回 `EFAULT`，两条老通道在 app 里**全废** → ⑥⑦ 曾长期恒不记分；现补 `mprotect` 临时放开 `PROT_READ` 通道（实测可读、字节与磁盘一致、还原后失效）。另：**宿主自测测不到此坑**（Windows 无 `/proc`，那几路天然返回 0），涉及读外部代码的改动**必须真机验证**（`python tools/verify_fuso_device.py` / `tools/kl26_kl28_probe.c`）。
 
 | 关卡 | 名称 | 判定 | 检测点 | seed | 答案（32 hex） | flag |
 |---|---|---|---|---|---|---|
@@ -6138,9 +6138,9 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
 - **判定 = 评分阈值制**：5 路信号命中 **≥2** 才判检出（不再是旧版三路 AND）：
   - ① `detect_maps_frida()`：搜 `/proc/self/maps` 中 `frida`/`gadget`/`gum-js-loop` 关键词；
   - ② `detect_frida_threads()`：枚举 `/proc/self/task/*/comm`，命中 **frida 专属线程名**（`gum-js-loop`/`pool-frida`/`frida`/`linjector`）——已剔除 `gmain`/`gdbus` 等 GLib 误报源；
-  - ③ `auxv_state()`（守卫）：`AT_PHDR`/`AT_PHENT`/`AT_PHNUM` 与磁盘 ELF 头对齐。**三态**——一致(1)/不一致(0)/读不到(-1)，**只有「读到但不一致」才记 1 分**（读不到不记分，避免某些 ROM 下 getauxval 失败被误判成 hook）；
+  - ③ `auxv_state()`（守卫）：`getauxval(AT_PHDR/AT_PHENT/AT_PHNUM)` + **直接解析 AT_PHDR 处的程序头表**做自洽校验（`PT_PHDR.p_filesz == phnum * phent`、`load_bias` 页对齐、首个 `PT_LOAD` 的 `p_offset/p_vaddr` 页内一致）。**三态**——一致(1)/不一致(0)/读不到(-1)，**只有「读到但不一致」才记 1 分**。★ 2026-11-30 改：旧版要读 `/proc/self/exe`（`zygote_exec` 标签在部分域被 SELinux 拦）与 `/proc/self/auxv`，一失败就退化成"读不到"，这一路实际永不记分；现全部走内存，不经 `/proc`；
   - ④ `detect_thread_count_mismatch()`：`status` 的 `Threads` 与 `/proc/self/task` 实际目录数对比，差 ≥2 判异常——**专治 hook `opendir`/`readdir` 藏掉 Frida 线程**；
-  - ⑤ `detect_maps_phantom()`：`/proc/self/maps` 的 `r-x` 段里出现 `memfd:` 或 `(deleted)`，疑似注入代码落到匿名/已删除靠山上。
+  - ⑤ `detect_maps_phantom()`：`/proc/self/maps` 的 `r-x` 段里出现 `memfd:` 或 `(deleted)`，疑似注入代码落到匿名/已删除靠山上。**必须先排除 ART 的 JIT 缓存**——Android 10+ 任何正常进程都有 `r-xs … /memfd:/jit-cache (deleted)`，它同时满足「可执行 + memfd + deleted」三个条件，不排除的话正常用户也白得 1 分（阈值 2 被架空成「再来一路就检出」）。`is_art_jit_cache()` 过滤 `jit-cache` / `jit-zygote-cache` 后再判。真机对照：干净态 0 条命中，注入 Frida 后命中 `/memfd:frida-agent-64.so (deleted)` 的 `r-xp` 段。
 - **★ 加载期检测（本关升级点）**：与 KL24 同款——`.init_array` 里 constructor 先跑一遍并缓存进 `g_load_phase`，`nativeAnswer()` 读缓存；**加载期一旦命中即永久锁定，事后 hook 运行期检测无效**。
 - **绕过路线**：
   - 干净环境直接算答案提交；
@@ -6158,14 +6158,14 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
   - ③ `fuso_smaps_dirty()`：`/proc/self/smaps` 里 **file-backed 可执行段**（so 的 `.text`）`Private_Dirty > 16KB`——正常只读代码段不会被 COW 写脏；
   - ④ `fuso_anon_exec()`：`/proc/self/maps` 里**没有 VMA 名的 r-x 段**——正常 App 的可执行映射都有名字（`[vdso]` / `[anon:dalvik-...]`），完全无名者是注入代码岛；
   - ⑤ `fuso_trampoline()`：在无名代码岛内扫 **ARM64 跳板**（`LDR X16/17,[PC,#imm]` + `BR X16/17`），成簇（≥4 处）才记——Frida Interceptor 的典型形态；
-  - ⑥ `fuso_libc_prologue()`：libc 关键函数（`open`/`openat`/`read`/`connect`/`clock_gettime`）**入口 16 字节 内存 vs 磁盘** 比对——inline hook 会替换函数头。
+  - ⑥ `fuso_libc_prologue()`：libc 关键函数（`open`/`openat`/`read`/`connect`/`clock_gettime` + fortify 的 `__open_2`/`__openat_2`）**入口 16 字节 内存 vs 磁盘** 比对——inline hook 会替换函数头。★ 2026-11-30 补 `__open_2`/`__openat_2`：本项目 so 由 NDK r21+ 编译，默认 `-D_FORTIFY_SOURCE=2`，`open()` 实际变成 `__open_2()`（KL23 的 `readelf -r` 已证实重定位表里没有 `open`），只比 `open` 会漏掉"只 hook `__open_2`"的脚本。
 - **★ 本关升级点（从"明文特征"到"抓注入本身"）**：① ② 是前几关的老路子（依赖明文特征串 / libc 接口）；**③④⑤⑥ 是看雪 Sentry 点名的「注入痕迹」检测**——即使玩家把 frida 特征串全洗掉（strongR-frida / Florida）、把 libc 的 `open`/`read` 换成假的喂假内容，**代码岛的脏页、跳板、libc 被改写的字节仍会露馅**。
 - **★ 加载期检测（升级点）**：so 加载时 `.init_array` 里的 constructor **先跑一遍**并缓存进 `g_load_phase`（0/1/2），暴露 `nativeLoadPhase()` 供 App 展示；`nativeAnswer()` 读缓存——**加载期一旦命中即永久锁定，事后 hook 运行期检测解不开**。
 - **绕过路线**：
   - 干净环境直接算答案提交（最省事）；
   - 挂 Frida：spawn + hook `android_dlopen_ext` **onEnter** 抢在 `.init_array` 前替换检测；或让加载期 score < 2——**至少绕开 5 路**（比 KL24/25 更难：新增的 ③④⑤⑥ 各自走独立数据源，不吃"洗特征串 / hook libc"这一套）；
   - 逐路对抗：hook `fopen("/proc/self/smaps")` 只能骗 ③，④⑤ 走 `maps`、⑥ 走磁盘 ELF 比对，得分别处理。
-- **实现**：注入痕迹四路集中在共享头 `app/jni/fuso_probe.h`（KL26/27/28 共用，header-only `static inline`）。
+- **实现**：注入痕迹四路集中在共享头 `app/jni/fuso_probe.h`（KL26/27/28 共用，header-only `static inline`）。**所有「内存 vs 磁盘」比对必须走 `fuso_read_code()`**——libc `.text` 是 `--xp`，直读必崩；该函数按 `/proc/self/mem` → 可读 VMA 直拷 → `mprotect` 临时放开 `PROT_READ` 三级降级（★2026-11-30：前两级在 `untrusted_app` 域实测分别为 `EACCES` / 不适用，第三级才是 app 里的实际通道，否则 ⑥ 只有恰好落在可读段的那个函数能被比对）。
 - **静态答案（未检出时）**：seed `20280720` → LCG → `8ac8cc07027b4d6d8bf9cd8003454e71`。flag `FLAG_18_KL26{dusk_hides_the_truth}`。
 - 导出（桥类 `Sk`）：`nativeTiming / nativeVersion / nativeSmapsDirty / nativeAnonExec / nativeTrampoline / nativeLibcPrologue / nativeLoadPhase / nativeFridaDetect / nativeAnswer / nativeStatus`。
 - *注：`Fatdog_dusk`/`Fatdog_duks` 仅为报告展示，与答案无关。*
@@ -6179,7 +6179,7 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
   - ④ `fuso_anon_exec()`：无名 r-x 段（注入代码岛）；
   - ⑤ `fuso_trampoline()`：代码岛内 ARM64 跳板成簇扫描；
   - ⑥ `fuso_libc_prologue()`：libc 关键函数**入口** 内存 vs 磁盘（抓 inline hook）；
-  - ⑦ `fuso_libc_scan()`：libc **代码段内多点窗口** 内存 vs 磁盘（8 个等距窗口）——比 ⑥ 覆盖更广，专抓**不打在函数入口上**的补丁（PLT stub 改写 / 尾部跳转）。
+  - ⑦ `fuso_libc_scan()`：libc **代码段内多点窗口** 内存 vs 磁盘（8 个等距窗口）——比 ⑥ 覆盖更广，专抓**不打在函数入口上**的补丁（PLT stub 改写 / 尾部跳转）。★ 2026-11-30 修：这一路原先在 app 里**全是空转**——libc `.text` 是 `--xp`，`/proc/self/mem` 被 SELinux 拒，8 个窗口一个都读不到 → `ok==0 → return 0`，永远不记分。补上 `mprotect` 通道后真机实测 `可比对=8/8 不一致=0`，才是真的在比。
 - **★ 本关升级点（比 KL26 更深一层）**：③④⑤ 面向「代码岛」；⑥ 抓函数入口改写；**⑦ 再往深一层，覆盖 libc 代码段内部任意位置**——⑥ 看不到的非入口补丁由它兜底。相对 KL26 多一路信号，且 ⑦ 覆盖面更广，**难度与监测点均递增**。
 - **★ 加载期检测**：与 KL24/25/26 同款——`.init_array` 先跑缓存 `g_load_phase`，`nativeAnswer()` 读缓存；加载期命中即永久锁定。
 - **绕过路线**：
@@ -6193,7 +6193,7 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
 ### KL28：雪落无痕（libsnow.so · 八路评分阈值制 + 加载期检测 · C++ OOP 收官）
 
 - **判定 = 评分阈值制**：8 路信号命中 **≥2** 才判检出（扶桑树监测点阶梯 4→5→6→7→**8** 的终点）：
-  - ① `FrostProbe`（信号试点自检）：先查 `SIGUSR1` 是否已被他人预装自定义 handler（Frida 常驻 handler 的真实特征）；再 `SIG_UNBLOCK` 解除本线程屏蔽、自装 handler、`kill` 自发送并轮询（≤10ms）确认链路通；RAII 自动还原原 disposition 与 sigmask。
+  - ① `FrostProbe`（信号试点自检）：先查 `SIGUSR1` 是否已被他人预装自定义 handler（Frida 常驻 handler 的真实特征）；再 `SIG_UNBLOCK` 解除本线程屏蔽、自装 handler、`kill` 自发送并轮询确认链路通；RAII 自动还原原 disposition 与 sigmask。**等待窗口 100ms（`clock_gettime` 真实时间预算，不数循环次数）+ `kill` / `pthread_kill` 双轮投递**——★ 2026-11-30 修：旧版「50 × 0.2ms 计数循环」在 ART 进程里会被信号打断提前跑完，真机连续调用 `nativeSignal()` 实测序列 `1,0,0,0,0`，即**加载期（.init_array 首次）必失败**，白送 1 分把阈值 2 架空；修后应全部为 0。
   - ② `ChillProbe`（TracerPid）：读 `/proc/self/status`，只有真实非零 tracer 才算检出；SELinux/seccomp 拒绝不算阳性。
   - ③ `DriftProbe` = `fuso_smaps_dirty()`：file-backed 可执行段（so 的 `.text`）`Private_Dirty > 16KB`；
   - ④ `FlurryProbe` = `fuso_anon_exec()`：无名 r-x 段（注入代码岛）；
@@ -6208,7 +6208,7 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
   - 干净环境直接算答案提交（最省事）；
   - 挂 Frida：spawn + hook `android_dlopen_ext` **onEnter** 抢在 `.init_array` 前替换检测；或让加载期 score < 2——**至少绕开 7 路**（八路里最多只允许命中 1 路，单路绕过必被其它信号凑到 2 分）；
   - 逐路对抗：hook `sigaction`/`signal` → 只骗 ①；hook `/proc/self/status` → 只骗 ②；③~⑧ 各走独立数据源，须分别处理；**hook libc 函数体喂假内容**对 ⑧ 无效（⑧ 看的是"符号指向谁"，不是"内容是什么"）。
-- **实现**：检测关 + **C++ OOP**（`app/jni/snow.cpp`）；注入痕迹 ③~⑧ 复用共享头 `app/jni/fuso_probe.h`（KL26/27/28 共用）。**凡读外部代码段一律走 `fuso_read_code()`**（`/proc/self/mem` + `pread64`），禁止直接解引用——这是 KL26/27 首日真机闪退（Android 10+ `.text` 为 `--xp`）的血教训。
+- **实现**：检测关 + **C++ OOP**（`app/jni/snow.cpp`）；注入痕迹 ③~⑧ 复用共享头 `app/jni/fuso_probe.h`（KL26/27/28 共用）。**凡读外部代码段一律走 `fuso_read_code()`**（`/proc/self/mem` → 可读 VMA → `mprotect` 临时放开 `PROT_READ` 三级降级），禁止直接解引用——这是 KL26/27 首日真机闪退（Android 10+ `.text` 为 `--xp`）的血教训。真机验证：`tools/kl26_kl28_probe.c`（直接 include 该头编译，`①~⑧` 干净态全 0、`⑦` 窗口 `8/8` 可比对、`⑥` 函数 `7/7` 可读）。
 - **静态答案（未检出时）**：seed `20280722` → LCG → `8399c59f0bec469884fec6510ce347fc`。flag `FLAG_18_KL28{snow_leaves_no_trace}`。
 - 导出（桥类 `Wk28`，共 12 个）：`nativeSignal / nativePtrace / nativeSmapsDirty / nativeAnonExec / nativeTrampoline / nativeLibcPrologue / nativeLibcScan / nativeLibcGot / nativeLoadPhase / nativeFridaDetect / nativeAnswer / nativeStatus`。
 - *注：`Fatdog_snow`/`Fatdog_sow` 仅为报告展示，与答案无关。*

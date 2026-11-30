@@ -105,7 +105,10 @@ int main(void) {
         int is64 = 0;
         if (fd >= 0 && fuso_read_ehdr(fd, eh, &is64)) {
             printf("\n-- libc 代码段：内存(/proc/self/mem) vs 磁盘(ELF) --\n");
-            const char *FUNCS[] = { "open", "openat", "read", "connect", "clock_gettime", NULL };
+            const char *FUNCS[] = {
+                "open", "openat", "read", "connect", "clock_gettime",
+                "__open_2", "__openat_2", NULL   /* fortify 后脚本 hook 的实际符号 */
+            };
             for (int i = 0; FUNCS[i]; i++) {
                 void *sym = dlsym(RTLD_DEFAULT, FUNCS[i]);
                 if (!sym) continue;
