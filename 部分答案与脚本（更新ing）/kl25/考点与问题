@@ -1,0 +1,102 @@
+ 执行结果：直接给它秒了。。。
+ [*] bypassAll 安装完成
+Spawned `com.fatdog.reverse`. Resuming main thread!
+[MI 8 UD::com.fatdog.reverse ]-> 切到私有目录: /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+刷新干净 maps: 264476 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+刷新干净 maps: 275793 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+[read] 过滤 task: jmain
+[read] 过滤 task: jdbus
+[read] 过滤 task: pool-fridb
+[*] libmist.so 已定位: 0x75b9a6d000 ~ 0x75b9a78000
+[getauxval] AT_PHDR 调用者来自 libmist.so (frame 0)
+刷新干净 maps: 275838 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+刷新干净 maps: 278076 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+[read] 过滤 task: jmain
+[read] 过滤 task: jdbus
+[read] 过滤 task: pool-fridb
+[getauxval] AT_PHDR 调用者来自 libmist.so (frame 0)
+刷新干净 maps: 278166 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+刷新干净 maps: 278211 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+[read] 过滤 task: jmain
+[read] 过滤 task: jdbus
+[read] 过滤 task: pool-fridb
+[getauxval] AT_PHDR 调用者来自 libmist.so (frame 0)
+刷新干净 maps: 278166 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+刷新干净 maps: 278211 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+[read] 过滤 task: jmain
+[read] 过滤 task: jdbus
+[read] 过滤 task: pool-fridb
+[getauxval] AT_PHDR 调用者来自 libmist.so (frame 0)
+刷新干净 maps: 278166 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+刷新干净 maps: 278211 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+[read] 过滤 task: jmain
+[read] 过滤 task: jdbus
+[read] 过滤 task: pool-fridb
+[getauxval] AT_PHDR 调用者来自 libmist.so (frame 0)
+刷新干净 maps: 278166 字节 -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt
+[redirect] /proc/self/maps -> /data/user/0/com.fatdog.reverse/files/clean_maps.txt via open
+
+
+ *   ① maps 搜 frida 特征          —— /proc/self/maps 命中 frida/gadget/gum-js-loop
+ *   ② 线程名指纹                   —— /proc/self/task/<tid>/comm 命中 frida 专属线程名
+ *   ③ auxv/程序头自洽 (守卫)       —— AT_PHDR/PHENT/PHNUM 与 AT_PHDR 处程序头表自洽（纯内存）
+ *   ④ 线程数一致性 (防枚举被 hook) —— status 的 Threads 与 /proc/self/task 目录数越界不符
+ *   ⑤ maps 幻影可执行映射          —— r-x 段里出现 memfd: / (deleted)，疑似注入落地
+
+ 前面4个没什么说的，看看最后一个。
+源码
+
+
+/* ============================================================
+ * 信号⑤：maps 幻影可执行映射
+ *   在 r-x/rwx 段里出现 memfd: 或 (deleted) —— Frida/注入器把代码落到
+ *   匿名共享内存或已删除临时文件上的典型形态。
+ *
+ * ★ 必须排除 ART 的 JIT code cache：
+ *     a0257000-a2257000 r-xs 02000000 00:05 94591   /memfd:/jit-cache (deleted)
+ *   Android 10+ 任何正常进程都有这一行 —— 它同时满足「可执行」「memfd:」
+ *   「(deleted)」三个条件，原来的判定必然命中。后果不是简单的显示难看：
+ *   注意 jit-cache 是 r-xs（shared），frida agent 是 r-xp（private），
+ *   但这里以名字为准（更稳），不依赖权限位。
+ * ============================================================ */
+static int is_art_jit_cache(const char *line) {
+    if (strstr(line, "jit-cache")) return 1;          /* /memfd:/jit-cache */
+    if (strstr(line, "jit-zygote-cache")) return 1;   /* zygote 共享 JIT 缓存 */
+    return 0;
+}
+
+static int detect_maps_phantom(void) {
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return 0;
+
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), f)) {
+        /* 段权限在第 2 列（index 1）；这里直接判断是否含 'x' 且命中幻影特征 */
+        int exec = 0;
+        char *sp = strchr(line, ' ');
+        if (sp) {
+            /* line 形如: addr perms offset dev inode path */
+            char perms[8] = {0};
+            if (sscanf(sp + 1, "%7s", perms) == 1 && strchr(perms, 'x')) exec = 1;
+        }
+        if (!exec) continue;
+        if (is_art_jit_cache(line)) continue;   /* ART JIT 缓存是良性项，必须跳过 */
+        if (strstr(line, "memfd:") || strstr(line, "(deleted)")) {
+            found = 1;
+            break;
+        }
+    }
+
+    fclose(f);
+    return found;
+}
