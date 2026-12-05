@@ -6161,10 +6161,17 @@ def lcg_ans(seed):                      # KL24-28：libice 之后统一 LCG 伪 
   - ⑥ `fuso_libc_prologue()`：libc 关键函数（`open`/`openat`/`read`/`connect`/`clock_gettime` + fortify 的 `__open_2`/`__openat_2`）**入口 16 字节 内存 vs 磁盘** 比对——inline hook 会替换函数头。★ 2026-11-30 补 `__open_2`/`__openat_2`：本项目 so 由 NDK r21+ 编译，默认 `-D_FORTIFY_SOURCE=2`，`open()` 实际变成 `__open_2()`（KL23 的 `readelf -r` 已证实重定位表里没有 `open`），只比 `open` 会漏掉"只 hook `__open_2`"的脚本。
 - **★ 本关升级点（从"明文特征"到"抓注入本身"）**：① ② 是前几关的老路子（依赖明文特征串 / libc 接口）；**③④⑤⑥ 是看雪 Sentry 点名的「注入痕迹」检测**——即使玩家把 frida 特征串全洗掉（strongR-frida / Florida）、把 libc 的 `open`/`read` 换成假的喂假内容，**代码岛的脏页、跳板、libc 被改写的字节仍会露馅**。
 - **★ 加载期检测（升级点）**：so 加载时 `.init_array` 里的 constructor **先跑一遍**并缓存进 `g_load_phase`（0/1/2），暴露 `nativeLoadPhase()` 供 App 展示；`nativeAnswer()` 读缓存——**加载期一旦命中即永久锁定，事后 hook 运行期检测解不开**。
-- **绕过路线**：
-  - 干净环境直接算答案提交（最省事）；
-  - 挂 Frida：spawn + hook `android_dlopen_ext` **onEnter** 抢在 `.init_array` 前替换检测；或让加载期 score < 2——**至少绕开 5 路**（比 KL24/25 更难：新增的 ③④⑤⑥ 各自走独立数据源，不吃"洗特征串 / hook libc"这一套）；
-  - 逐路对抗：hook `fopen("/proc/self/smaps")` 只能骗 ③，④⑤ 走 `maps`、⑥ 走磁盘 ELF 比对，得分别处理。
+- **绕过路线**（★2026-12-02 真机实测：`spawn` + 篡改数据面，6 路全 0、加载期相位 `干净(1)`）：
+  - **前提：必须抢在 `.init_array` 之前。** 加载期一旦 score ≥2 就 `PHASE_HIT` 永久锁定，之后 hook 运行期检测无效。用 `frida -f`（spawn），hook 必须在 so `dlopen` 前就位。**目标是把命中数压到 ≤1**（阈值 2），不是"绕开某一路就行"。
+  - **③ 私有脏页**：判定只读 `/proc/self/smaps` 的 `Private_Dirty:` 行（`fuso_smaps_dirty` 用 `fopen`+`fgets`，`readelf -r` 确认是 `fgets@LIBC`，未被 fortify 替换）。hook `fgets`，把以 `Private_Dirty:` 开头的行改写成 `Private_Dirty: 0 kB`（比原行**短**，不会溢出调用方的 `char line[512]`）。
+  - **④ 代码岛 + ⑤ 跳板**：两路共同前提是「**行尾到 inode 结束 = 无名段**」（`fuso_parse_map_line` 第 6 列缺失 → `has_path=0`；⑤ 只在 ④ 这类段里扫）。同一处 `fgets` 把这类行的 `perms` 里 `x` 换成 `-`（**等长改写**，不动任何偏移）→ `fuso_is_exec()` 返 0，④ 计数为 0、⑤ 无段可扫，**两路一起归零**。
+  - **⑥ libc 入口比对**：磁盘基准走 `open(di.dli_fname)`（fortify → `__open_2`），源码是 `if (fd < 0) break;` + `if (checked == 0) return 0;`——**守卫式设计：读不到磁盘就不记分**。hook `__open_2`/`open`，路径含 `libc.so` 时返回 `-1`，⑥ 直接归零。（同理 ⑦ 也是 `open` 失败即 `return 0`。）
+  - **② 版本嗅探**：同一处 `fgets` 把含 `frida`/`gadget` 的行做**等长替换**（`frida→fridb`、`gadget→jadget`）。只压 ③④⑤⑥ 而放过 ②，2 路照样到阈值。
+  - **★ 为什么 GOT/PLT hook 单独救不了这关（2026-12-02 实测推翻旧结论）**：GOT hook 确实能消除 ③④⑤⑥ 的痕迹（只改 `.data.rel.ro`，libc 代码零改动、不分配 trampoline），**但它抢不到加载期**——GOT 项存在于 so 已映射之后，而检测在 so 加载的瞬间（`.init_array`）就跑完了。`dlopen` 的 `onEnter` 时 so 还没映射（无 GOT 可改），`onLeave` 时 `g_load_phase` 已写成 2、永久锁定。实测：GOT hook 装成功（`__open_2`/`read`/`fgets` 三个槽都改了），`loadPhase` 仍是 2、`detect` 仍是 1。
+  - **★ 能过的最小方案（实测 6 路全 0）**：spawn + **只挂一个 `Interceptor.attach(libc.fgets)`**，在同一次回调里改三类数据（smaps 脏页归零 / maps 明文等长替换 / 无名 exec 段 `x→-`）。只挂 1 个 hook 时：脏页 1 页 4KB < 16KB（③ 本就不命中）、trampoline 池里 2 个跳板 = 2 hits < 阈值 4（⑤ 不命中），④ 的匿名段被 maps 改写压掉；`fgets` 不在 ⑥ 的比对列表里，⑥ 天然 0。实测 `loadPhase=1`、六路全 0、app 不崩。
+  - **GOT 的正确用途**：只适合「运行期替换某个已加载模块的调用」。若要在这关用它，唯一有意义的位置是 ⑥ 的磁盘基准（拦 `__open_2` 打开 `libc.so`），但那是运行期的活儿，对加载期锁定无效。
+  - **★ 崩溃坑（GOT 方案必踩）**：`NativeCallback` 必须在 JS 侧强引用（存进全局数组），否则被 GC 回收后，GOT 槽里留下已释放 trampoline 的地址，下次调用直接 `SIGSEGV`（实测 fault addr 落在 `nativeLoadPhase` 字符串上）。另：`Memory.writePointer(slot, ptr(cb))` 要显式转 `ptr`；GOT 页在 full RELRO 下是 `r--`，`Memory.protect` 的返回值必须检查，写失败还硬写就是一次段错误。
+  - **工程坑**：`fgets` 在 ART 里是高频函数，改写前先看 `line[0]`/`line[8]` 做廉价过滤，别每行都建 JS 字符串；写回用 `writeByteArray`，**不要用 `writeUtf8String`**（它会在等长内容后多写一个 NUL，可能越界）。另：`libdusk.so` 里**没有** `open`/`openat`/`open64`/`pthread_setname_np`/`dl_iterate_phdr` 的 import（`readelf -r` 只有 `__open_2`/`read`/`fgets`/`fopen`/`pread64`/`mprotect` 等），照搬 KL28 的 GOT 列表会有大半空转。
 - **实现**：注入痕迹四路集中在共享头 `app/jni/fuso_probe.h`（KL26/27/28 共用，header-only `static inline`）。**所有「内存 vs 磁盘」比对必须走 `fuso_read_code()`**——libc `.text` 是 `--xp`，直读必崩；该函数按 `/proc/self/mem` → 可读 VMA 直拷 → `mprotect` 临时放开 `PROT_READ` 三级降级（★2026-11-30：前两级在 `untrusted_app` 域实测分别为 `EACCES` / 不适用，第三级才是 app 里的实际通道，否则 ⑥ 只有恰好落在可读段的那个函数能被比对）。
 - **静态答案（未检出时）**：seed `20280720` → LCG → `8ac8cc07027b4d6d8bf9cd8003454e71`。flag `FLAG_18_KL26{dusk_hides_the_truth}`。
 - 导出（桥类 `Sk`）：`nativeTiming / nativeVersion / nativeSmapsDirty / nativeAnonExec / nativeTrampoline / nativeLibcPrologue / nativeLoadPhase / nativeFridaDetect / nativeAnswer / nativeStatus`。

@@ -110,10 +110,10 @@
       "type": "class",
       "tabPath": "com.fatdog.reverse.Bk51",
       "subPath": "0",
-      "caret": 905,
+      "caret": 0,
       "view": {
         "x": 0,
-        "y": 120
+        "y": 0
       },
       "active": false,
       "pinned": false,
@@ -125,10 +125,55 @@
       "type": "class",
       "tabPath": "m6",
       "subPath": "0",
-      "caret": 971,
+      "caret": 0,
       "view": {
         "x": 0,
-        "y": 96
+        "y": 0
+      },
+      "active": false,
+      "pinned": false,
+      "bookmarked": false,
+      "hidden": false,
+      "previewTab": false
+    },
+    {
+      "type": "class",
+      "tabPath": "com.fatdog.reverse.x52Activity",
+      "subPath": "0",
+      "caret": 14182,
+      "view": {
+        "x": 0,
+        "y": 5196
+      },
+      "active": false,
+      "pinned": false,
+      "bookmarked": false,
+      "hidden": false,
+      "previewTab": false
+    },
+    {
+      "type": "class",
+      "tabPath": "com.fatdog.reverse.Bk52",
+      "subPath": "0",
+      "caret": 1037,
+      "view": {
+        "x": 0,
+        "y": 354
+      },
+      "active": false,
+      "pinned": false,
+      "bookmarked": false,
+      "hidden": false,
+      "previewTab": false
+    },
+    {
+      "type": "class",
+      "tabPath": "j2",
+      "subPath": "0",
+      "caret": 322,
+      "view": {
+        "x": 0,
+        "y": 78
       },
       "active": true,
       "pinned": false,
@@ -140,6 +185,7 @@
   "cacheDir": "C:\\Users\\21494\\AppData\\Local\\skylot\\jadx\\cache\\projects\\FatdogReverse-ce35f02865270a31c4926b12c040a22d",
   "enableLiveReload": false,
   "searchHistory": [
+    "com.fatdog.reverse.x52Activity.loadPage",
     "com.fatdog.reverse.x51Activity.loadPage",
     "bindHolder",
     "slice",
