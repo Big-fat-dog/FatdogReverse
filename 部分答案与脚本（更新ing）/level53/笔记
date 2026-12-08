@@ -1,0 +1,62 @@
+这关相对之前的关卡复杂了许多，最明显的就是控制流，需要一步步跟进，纯静态分析的话可能会很吃力。
+不由地感慨一下，逆向真是个耐心活，不过有了ai之后，提效也是快的离谱，ai大人直接借过了。
+几个有意思的点。
+首先跟Enc 这个函数的时候，如果走伪代码F5是看不到catch块的，也就是说抛的异常没人接，导致后面直接分析不了了。
+这个应该是ida的锅吧，控制流太复杂就反编译不太正确了，所以这关看汇编是必要的。
+
+1.函数指针
+.rodata:00000000000023B4 ; int dword_23B4[3]
+.rodata:00000000000023B4 dword_23B4      DCD 0xC5A4, 0xC504, 0xC55C
+.text:0000000000004478                 ADR             X8, dword_23B4
+.text:000000000000447C                 LDRSW           X9, [X8,W20,UXTW#2] 扩展成64位并逻辑左移2位相当于乘以4
+.text:0000000000004480                 ADD             X8, X8, X9
+.text:0000000000004484                 B               loc_4490
+
+w20是2，447C那里相当于把数组偏移8字节，数组是存的int每个4字节，所以这里相当于x9是0xC55C
+x8是数组基质！！！不要当成第一个元素0xC5A4，有个笨比在这里绕了会儿
+所以最后x8是0xE8B8
+
+2.隐藏的this
+.data.rel.ro:000000000000E8A8 ; `vtable for'`anonymous namespace'::SealOne
+.data.rel.ro:000000000000E8A8 _ZTVN12_GLOBAL__N_17SealOneE DCQ 0      ; offset to this
+.data.rel.ro:000000000000E8B0                 DCQ _ZTIN12_GLOBAL__N_17SealOneE ; `typeinfo for'`anonymous namespace'::SealOne
+.data.rel.ro:000000000000E8B8                 DCQ nullsub_1
+.data.rel.ro:000000000000E8C0                 DCQ j_._ZdlPv_0         ; operator delete(void *)
+.data.rel.ro:000000000000E8C8                 DCQ sub_5A70
+.data.rel.ro:000000000000E8D0                 DCQ sub_5C48
+.data.rel.ro:000000000000E8D8 ; public `anonymous namespace'::Seal
+上面是一个虚表
+然后我们来看看下面的汇编如何藏了this
+.text:0000000000004460 ;   try {                               ; unsigned __int64
+.text:0000000000004460                 MOV             W0, #8
+.text:0000000000004464                 BL              ._Znwm  ; operator new(ulong)
+.text:0000000000004468                 MOV             X21, X0
+.text:000000000000446C                 CMP             W20, #2
+.text:0000000000004470                 B.HI            loc_4488
+.text:0000000000004474                 NOP
+.text:0000000000004478                 ADR             X8, dword_23B4
+.text:000000000000447C                 LDRSW           X9, [X8,W20,UXTW#2]
+.text:0000000000004480                 ADD             X8, X8, X9
+.text:0000000000004484                 B               loc_4490 ; fat1
+
+注意看.text:0000000000004468                 MOV             X21, X0 这一行
+x0被赋值为8那是否意味着x21也就是8了？如果是，往下看逻辑就会不通了。
+把视角给到.text:0000000000004464                 BL              ._Znwm  ; operator new(ulong) 这行
+这里在调用new函数，new了8字节空间(因为参数就是被赋值为8的x0）。返回值在 X0 里，即新分配的内存地址。MOV X21, X0 把这个地址存到 X21。
+所以x21存了个地址
+
+.text:0000000000004490 loc_4490                                ; CODE XREF: sub_4350+134↑j
+.text:0000000000004490                 LDR             X9, [X8,#0x10] ; fat1
+.text:0000000000004494                 STR             X8, [X21] ; x8是0xE8B8
+.text:0000000000004498                 MOV             X8, SP
+.text:000000000000449C                 ADD             X1, SP, #0x60+var_30 ; x1是0
+.text:00000000000044A0                 MOV             X0, X21
+.text:00000000000044A4                 BLR             X9
+
+LDR X9, [X8,#0x10]   ; X8=0xE8B8，读 0xE8B8+0x10 = 0xE8C8 → X9 = sub_5A70
+STR X8, [X21]        ; 把 vtable 基址 0xE8B8 写进 *X21  8字节就写满了这个地址，说明这个类没别的数据成员，只有一个虚表。
+MOV X0, X21          ; X0 = X21，把那个new出来的空间给了x0
+BLR X9               ; 调用 sub_5A70
+
+好了，现在知道哪里有this了吧。x21就是this指针。
+注意：虚表不存在对象里，大佬可以去补一下cpp对象内存布局，了解下具体情况。
