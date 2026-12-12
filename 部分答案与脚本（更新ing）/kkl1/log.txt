@@ -1,0 +1,59 @@
+[*] 定位脚本（增强版）已加载
+[OK] OkHttp hooks installed
+[OK] HttpURLConnection hooks installed
+[OK] SecretKeySpec hooks installed
+[OK] IvParameterSpec hooks installed
+[OK] PBEKeySpec hooks installed
+[OK] MessageDigest hooks installed
+[OK] Mac hooks installed
+[OK] Cipher hooks installed
+
+[*] 所有 hook 已安装，现在操作 App 触发网络请求...
+[*] 关注点：SecretKeySpec / IvParameterSpec 打印密钥和 IV
+[*] 关注点：MessageDigest / Mac / Cipher 打印签名原文和结果
+[*] 若加密算法 hook 不到结果，说明签名在 native 层（SO）计算
+[*] 下一步：用 Frida 的 Interceptor hook JNI 调用
+
+[MessageDigest.update] algo=MD5 input_hex=3933643338653637376561383630323665653431386562303962386139626235706167653d312674733d31373937303834383930 input_str=93d38e677ea86026ee418eb09b8a9bb5page=1&ts=1797084890
+[MessageDigest Stack]
+java.lang.Exception
+	at java.security.MessageDigest.update(Native Method)
+	at java.security.MessageDigest.digest(MessageDigest.java:447)
+	at java.security.MessageDigest.digest(Native Method)
+	at com.fatdog.reverse.kkl1.GateKeeper1b.sign(GateKeeper1b.java:24)
+	at java.lang.reflect.Method.invoke(Native Method)
+	at com.fatdog.reverse.kkl1Activity$10.run(SourceFile:304)
+	at java.lang.Thread.run(Thread.java:919)
+
+[MessageDigest.digest] algo=MD5 result=b078d0da5613d6e2ef56e4de8e082928
+[MessageDigest.digest] algo=MD5 input_hex=3933643338653637376561383630323665653431386562303962386139626235706167653d312674733d31373937303834383930 result=b078d0da5613d6e2ef56e4de8e082928
+
+[URL] http://127.0.0.1:8787/api/kkl1?page=1&ts=1797084890&sign=b078d0da5613d6e2ef56e4de8e082928
+[URL Stack]
+java.lang.Exception
+	at okhttp3.Request$Builder.url(Native Method)
+	at com.fatdog.reverse.kkl1Activity$10.run(SourceFile:306)
+	at java.lang.Thread.run(Thread.java:919)
+
+
+[MessageDigest.update] algo=MD5 input_hex=3933643338653637376561383630323665653431386562303962386139626235706167653d322674733d31373937303834383937 input_str=93d38e677ea86026ee418eb09b8a9bb5page=2&ts=1797084897
+[MessageDigest Stack]
+java.lang.Exception
+	at java.security.MessageDigest.update(Native Method)
+	at java.security.MessageDigest.digest(MessageDigest.java:447)
+	at java.security.MessageDigest.digest(Native Method)
+	at com.fatdog.reverse.kkl1.GateKeeper1b.sign(GateKeeper1b.java:24)
+	at java.lang.reflect.Method.invoke(Native Method)
+	at com.fatdog.reverse.kkl1Activity$10.run(SourceFile:304)
+	at java.lang.Thread.run(Thread.java:919)
+
+[MessageDigest.digest] algo=MD5 result=2d506c2e0f85d9746b1f7be3b1806aea
+[MessageDigest.digest] algo=MD5 input_hex=3933643338653637376561383630323665653431386562303962386139626235706167653d322674733d31373937303834383937 result=2d506c2e0f85d9746b1f7be3b1806aea
+
+[URL] http://127.0.0.1:8787/api/kkl1?page=2&ts=1797084897&sign=2d506c2e0f85d9746b1f7be3b1806aea
+[URL Stack]
+java.lang.Exception
+	at okhttp3.Request$Builder.url(Native Method)
+	at com.fatdog.reverse.kkl1Activity$10.run(SourceFile:306)
+	at java.lang.Thread.run(Thread.java:919)
+

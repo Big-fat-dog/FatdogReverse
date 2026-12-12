@@ -1,0 +1,6 @@
+靶场的脱壳很简单，因为对脱壳工具没有什么强力检测，所以我们就把一些常见的脱壳工具试一试。
+以及体验一下手动脱壳是什么感觉就算水过去了（bushi
+第一关用frida-dexdump，github地址：https://github.com/hluwa/frida-dexdump
+
+
+ps:期末周我草泥马！
